@@ -1,0 +1,103 @@
+name: Package Devkit Client
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'devkit/**'
+      - '.github/workflows/client-*.yml'
+  workflow_call:
+    outputs:
+      artifact:
+        value: ${{ jobs.package.outputs.artifact }}
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Optional semantic version override (for example, 0.2.0)
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: client-package-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+jobs:
+  package:
+    name: Build, test, and package Windows x64 client
+    runs-on: windows-2025
+    timeout-minutes: 30
+
+    outputs:
+      artifact: ${{ steps.package.outputs.artifact-name }}
+    defaults:
+      run:
+        working-directory: devkit
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Validate release tag
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        shell: pwsh
+        run: |
+          [xml]$props = Get-Content ./Directory.Build.props -Raw
+          $version = $props.SelectSingleNode('/Project/PropertyGroup/VersionPrefix').InnerText.Trim()
+          if ($version -notmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' -or
+              $env:GITHUB_REF_NAME -cne "client-v$version") {
+            throw "Expected client-v$version matching VersionPrefix."
+          }
+          git merge-base --is-ancestor HEAD origin/main
+          if ($LASTEXITCODE -ne 0) { throw 'Release commit must be on main.' }
+
+      - name: Set up .NET SDK
+        uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+        with:
+          global-json-file: devkit/global.json
+
+      - name: Package client
+        id: package
+        shell: pwsh
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
+        run: |
+          $parameters = @{}
+          if ($env:GITHUB_EVENT_NAME -eq 'push' -and $env:GITHUB_REF_TYPE -eq 'tag') {
+            $parameters.Version = $env:GITHUB_REF_NAME.Substring('client-v'.Length)
+          }
+          elseif (-not [string]::IsNullOrWhiteSpace($env:REQUESTED_VERSION)) {
+            $parameters.Version = $env:REQUESTED_VERSION
+          }
+          else {
+            $parameters.VersionSuffix = "ci.${{ github.run_number }}"
+          }
+
+          ./packaging/Package-Devkit.ps1 @parameters
+
+          $installers = @(Get-ChildItem ./build/client/package -Filter 'Devkit-Setup-*-win-x64.exe')
+          if ($installers.Count -ne 1) {
+            throw "Expected exactly one installer, found $($installers.Count)."
+          }
+
+          $installer = $installers[0]
+          $expected = (Get-Content -LiteralPath "$($installer.FullName).sha256" -Raw).Split(' ')[0]
+          if ((Get-FileHash -LiteralPath $installer.FullName -Algorithm SHA256).Hash -ne $expected) {
+            throw 'Installer checksum mismatch.'
+          }
+          "artifact-name=$($installer.BaseName)" >> $env:GITHUB_OUTPUT
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ steps.package.outputs.artifact-name }}
+          path: |
+            devkit/build/client/package/*.exe
+            devkit/build/client/package/*.sha256
+          if-no-files-found: error
+          retention-days: 14
