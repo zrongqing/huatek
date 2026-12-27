@@ -1,0 +1,39 @@
+name: Release Devkit Client
+
+on:
+  push:
+    tags: ['client-v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: client-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    if: "!github.event.deleted"
+    uses: ./.github/workflows/client-package.yml
+
+  publish:
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          ARTIFACT: ${{ needs.package.outputs.artifact }}
+        run: |
+          set -euo pipefail
+          gh run download "$GITHUB_RUN_ID" --name "$ARTIFACT" --dir assets
+          cd assets
+          installer="Devkit-Setup-${GITHUB_REF_NAME#client-v}-win-x64.exe"
+          sha256sum --check "$installer.sha256"
+          gh release create "$GITHUB_REF_NAME" "$installer" "$installer.sha256" \
+            --verify-tag --generate-notes --title "$GITHUB_REF_NAME"

@@ -1,0 +1,60 @@
+name: Devkit Client CI
+
+on:
+  pull_request:
+    branches: [develop, main, 'release/**', 'hotfix/**']
+    paths:
+      - 'devkit/**'
+      - '.github/workflows/client-*.yml'
+  push:
+    branches: [develop, 'release/**', 'hotfix/**']
+    paths:
+      - 'devkit/**'
+      - '.github/workflows/client-*.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: client-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  client:
+    name: Client build and test
+    runs-on: windows-2025
+    timeout-minutes: 25
+
+    defaults:
+      run:
+        working-directory: devkit
+
+    steps:
+      - name: Check pull request target
+        if: github.event_name == 'pull_request'
+        working-directory: .
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_BASE_REF -eq 'main' -and $env:GITHUB_HEAD_REF -cnotmatch '^(release|hotfix)/.+$') {
+            throw 'Merge features into develop first. Only release/* and hotfix/* can target main.'
+          }
+
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up .NET SDK
+        uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+        with:
+          global-json-file: devkit/global.json
+
+      - name: Restore client
+        run: dotnet restore DevkitPrism.slnx --nologo
+
+      - name: Build client
+        run: dotnet build DevkitPrism.slnx --configuration Release --no-restore --nologo
+
+      - name: Test client
+        run: dotnet test DevkitPrism.slnx --configuration Release --no-build --no-restore --nologo
